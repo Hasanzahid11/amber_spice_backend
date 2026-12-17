@@ -1,93 +1,154 @@
-version: '3.8'
+# Amber Spice — production Docker Compose stack
+#
+#   docker compose --env-file .env.docker up -d --build   # start everything
+#
+# `--env-file .env.docker` makes ${VAR} substitution in this file read from
+# .env.docker (same source the services consume via env_file). Without it,
+# compose falls back to the local dev .env and the db service gets the wrong
+# credentials.
+#
+# TLS is terminated by the host (Hostinger/certbot) and by nginx here over
+# plain HTTP on port 80; nginx listens on 80, not 443.
+#
+# Required (created on first run from .env.example):
+#   .env.docker  — secrets (DB password, Django secret key, CORS origins)
+#
+# Optional:
+#   firebase-service-account.json — private key for Google sign-in
+#                                   (mounted read-only, gitignored)
 
 services:
   db:
     image: postgres:16-alpine
-    container_name: restaurant_postgres
-    restart: always
+    container_name: amber_spice_db
+    restart: unless-stopped
+    env_file:
+      - .env.docker
     environment:
-      POSTGRES_DB: restaurant_db
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgrespassword
-    ports:
-      - "5432:5432"
+      POSTGRES_DB: ${DB_NAME:-restaurant_db}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env.docker}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
   redis:
     image: redis:7-alpine
-    container_name: restaurant_redis
-    restart: always
-    ports:
-      - "6379:6379"
+    container_name: amber_spice_redis
+    restart: unless-stopped
     volumes:
       - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
   backend:
     build: .
-    container_name: restaurant_backend
-    restart: always
-    command: >
-      sh -c "python manage.py migrate &&
-             python manage.py seed_restaurant_data &&
-             python manage.py runserver 0.0.0.0:8000"
-    volumes:
-      - .:/app
-    ports:
-      - "8000:8000"
+    image: amber_spice_backend
+    container_name: amber_spice_backend
+    restart: unless-stopped
+    env_file:
+      - .env.docker
     environment:
-      - DEBUG=True
-      - USE_SQLITE=False
-      - DB_ENGINE=django.db.backends.postgresql
-      - DB_NAME=restaurant_db
-      - DB_USER=postgres
-      - DB_PASSWORD=postgrespassword
-      - DB_HOST=db
-      - DB_PORT=5432
-      - REDIS_URL=redis://redis:6379/1
-      - CELERY_BROKER_URL=redis://redis:6379/0
-      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      DEBUG: "False"
+      USE_SQLITE: "False"
+      DB_HOST: db
+      REDIS_URL: redis://redis:6379/1
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/0
+      FIREBASE_SERVICE_ACCOUNT_PATH: /app/firebase-service-account.json
+    volumes:
+      - static_data:/app/staticfiles
+      - media_data:/app/media
+      - ./firebase-service-account.json:/app/firebase-service-account.json:ro
+    command:
+      sh -c "python manage.py migrate --noinput &&
+             python manage.py collectstatic --noinput &&
+             daphne -b 0.0.0.0 -p 8000 config.asgi:application"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # Port kept internal; nginx is the only published entrypoint.
+    expose:
+      - "8000"
+
+  celery:
+    build: .
+    image: amber_spice_backend
+    container_name: amber_spice_celery
+    restart: unless-stopped
+    env_file:
+      - .env.docker
+    environment:
+      DEBUG: "False"
+      USE_SQLITE: "False"
+      DB_HOST: db
+      REDIS_URL: redis://redis:6379/1
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/0
+    command: celery -A config worker -l info
+    volumes:
+      - media_data:/app/media
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
 
-  celery_worker:
-    build: .
-    container_name: restaurant_celery
-    restart: always
-    command: celery -A config worker -l info
+  web:
+    build:
+      context: ../resturent_web
+      args:
+        VITE_API_BASE_URL: https://api.amberspice.ie/api/v1
+        VITE_FIREBASE_API_KEY: ${VITE_FIREBASE_API_KEY:-}
+        VITE_FIREBASE_AUTH_DOMAIN: ${VITE_FIREBASE_AUTH_DOMAIN:-amber-spice-restaurant.firebaseapp.com}
+        VITE_FIREBASE_PROJECT_ID: ${VITE_FIREBASE_PROJECT_ID:-amber-spice-restaurant}
+        VITE_FIREBASE_APP_ID: ${VITE_FIREBASE_APP_ID:-}
+    container_name: amber_spice_web
+    restart: unless-stopped
+    expose:
+      - "80"
+
+  admin:
+    build:
+      context: ../resturent_admin
+      args:
+        VITE_API_BASE_URL: https://api.amberspice.ie/api/v1
+        VITE_CUSTOMER_SITE_URL: ${VITE_CUSTOMER_SITE_URL:-https://amberspice.ie}
+        VITE_FIREBASE_API_KEY: ${VITE_FIREBASE_API_KEY:-}
+        VITE_FIREBASE_AUTH_DOMAIN: ${VITE_FIREBASE_AUTH_DOMAIN:-amber-spice-restaurant.firebaseapp.com}
+        VITE_FIREBASE_PROJECT_ID: ${VITE_FIREBASE_PROJECT_ID:-amber-spice-restaurant}
+        VITE_FIREBASE_APP_ID: ${VITE_FIREBASE_APP_ID:-}
+    container_name: amber_spice_admin
+    restart: unless-stopped
+    expose:
+      - "80"
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: amber_spice_nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
     volumes:
-      - .:/app
-    environment:
-      - DEBUG=True
-      - USE_SQLITE=False
-      - DB_ENGINE=django.db.backends.postgresql
-      - DB_NAME=restaurant_db
-      - DB_USER=postgres
-      - DB_PASSWORD=postgrespassword
-      - DB_HOST=db
-      - DB_PORT=5432
-      - REDIS_URL=redis://redis:6379/1
-      - CELERY_BROKER_URL=redis://redis:6379/0
-      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - static_data:/var/www/static:ro
+      - media_data:/var/www/media:ro
     depends_on:
-      - db
-      - redis
       - backend
+      - web
+      - admin
 
 volumes:
   postgres_data:
   redis_data:
-
+  static_data:
+  media_data:
