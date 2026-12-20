@@ -1,8 +1,14 @@
+from asgiref.sync import async_to_sync
+from channels.layers import InMemoryChannelLayer
+from channels.testing import WebsocketCommunicator
 from django.test import TestCase
+from django.test import override_settings
 from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient
+from unittest.mock import patch
 from apps.orders.models import Order, OrderItem
 from apps.menu.models import Category, Dish
+from config.asgi import application
 from .models import Notification
 from .broadcaster import broadcast_order_created, broadcast_kitchen_ticket, broadcast_order_status_updated
 
@@ -112,3 +118,108 @@ class NotificationTests(TestCase):
         self.assertTrue(single_res.data['isRead'])
         single_notif.refresh_from_db()
         self.assertTrue(single_notif.is_read)
+
+
+class FirebaseWebSocketAuthTests(TestCase):
+    @override_settings(
+        DEBUG=True,
+        ALLOWED_HOSTS=['testserver'],
+        CHANNEL_LAYERS={'default': {'BACKEND': 'channels.layers.InMemoryChannelLayer'}},
+    )
+    @patch('apps.notifications.consumers.firebase_auth.verify_id_token')
+    @patch('apps.notifications.consumers.get_firebase_app')
+    def test_kitchen_channel_rejects_delivery_staff_without_kitchen_permission(self, get_app, verify_id_token):
+        user = User.objects.create_user(
+            username='firebase_rider', email='rider@example.com', password='unused',
+            role=User.Role.DELIVERY_STAFF, is_staff=True, firebase_uid='firebase-rider-uid',
+        )
+        verify_id_token.return_value = {'uid': user.firebase_uid}
+        communicator = WebsocketCommunicator(
+            application, '/ws/kitchen/?token=firebase-id-token',
+            headers=[(b'origin', b'http://testserver')],
+        )
+
+        connected, _ = async_to_sync(communicator.connect)()
+
+        self.assertFalse(connected)
+
+    @override_settings(
+        DEBUG=True,
+        ALLOWED_HOSTS=['testserver'],
+        CHANNEL_LAYERS={'default': {'BACKEND': 'channels.layers.InMemoryChannelLayer'}},
+    )
+    def test_operations_channel_rejects_missing_token_in_debug(self):
+        communicator = WebsocketCommunicator(
+            application,
+            '/ws/operations/',
+            headers=[(b'origin', b'http://testserver')],
+        )
+        async def connect():
+            return await communicator.connect()
+
+        connected, _ = async_to_sync(connect)()
+
+        self.assertFalse(connected)
+
+    @override_settings(
+        DEBUG=True,
+        ALLOWED_HOSTS=['testserver'],
+        CHANNEL_LAYERS={'default': {'BACKEND': 'channels.layers.InMemoryChannelLayer'}},
+    )
+    @patch('apps.notifications.consumers.firebase_auth.verify_id_token')
+    @patch('apps.notifications.consumers.get_firebase_app')
+    def test_operations_channel_accepts_firebase_manager(self, get_app, verify_id_token):
+        user = User.objects.create_user(
+            username='firebase_manager',
+            email='manager@example.com',
+            password='unused',
+            role=User.Role.MANAGER,
+            firebase_uid='firebase-manager-uid',
+        )
+        verify_id_token.return_value = {'uid': user.firebase_uid}
+        communicator = WebsocketCommunicator(
+            application,
+            '/ws/operations/?token=firebase-id-token',
+            headers=[(b'origin', b'http://testserver')],
+        )
+
+        async def connect_and_receive():
+            connected, close_code = await communicator.connect()
+            event = await communicator.receive_json_from() if connected else None
+            if connected:
+                await communicator.disconnect()
+            return connected, close_code, event
+
+        connected, close_code, event = async_to_sync(connect_and_receive)()
+        self.assertTrue(connected, f'WebSocket closed with code {close_code}')
+        self.assertEqual(event['user'], user.username)
+        self.assertEqual(event['role'], User.Role.MANAGER)
+
+    @override_settings(
+        DEBUG=True,
+        ALLOWED_HOSTS=['testserver'],
+        CHANNEL_LAYERS={'default': {'BACKEND': 'channels.layers.InMemoryChannelLayer'}},
+    )
+    @patch('apps.notifications.consumers.firebase_auth.verify_id_token')
+    @patch('apps.notifications.consumers.get_firebase_app')
+    def test_kitchen_channel_rejects_customer(self, get_app, verify_id_token):
+        user = User.objects.create_user(
+            username='firebase_customer',
+            email='customer@example.com',
+            password='unused',
+            role=User.Role.CUSTOMER,
+            firebase_uid='firebase-customer-uid',
+        )
+        verify_id_token.return_value = {'uid': user.firebase_uid}
+        communicator = WebsocketCommunicator(
+            application,
+            '/ws/kitchen/?token=firebase-id-token',
+            headers=[(b'origin', b'http://testserver')],
+        )
+
+        async def connect():
+            return await communicator.connect()
+
+        connected, _ = async_to_sync(connect)()
+
+        self.assertFalse(connected)

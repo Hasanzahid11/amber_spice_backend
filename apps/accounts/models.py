@@ -45,6 +45,7 @@ class User(AbstractUser):
         CUSTOMER = 'customer', 'Customer'
 
     uuid = models.UUIDField(default=uuid.uuid4, unique=True, editable=False, db_index=True)
+    firebase_uid = models.CharField(max_length=128, unique=True, blank=True, null=True, db_index=True)
     email = models.EmailField(unique=True, help_text='Required. Unique email address.')
     role = models.CharField(
         max_length=30,

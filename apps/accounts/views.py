@@ -1,10 +1,14 @@
 from django.contrib.auth import get_user_model
-from rest_framework import generics, permissions, status, viewsets
+from rest_framework import generics, permissions, serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView
+from firebase_admin import auth as firebase_auth
+from drf_spectacular.utils import extend_schema
+
+from .firebase_auth import FirebaseAdminUnavailable, get_firebase_admin_app
 
 from .constants import PERMISSION_CATEGORIES, PERMISSIONS
 from .models import RolePermissionConfig, UserCustomPermission
@@ -13,6 +17,7 @@ from .serializers import (
     ChangePasswordSerializer,
     CustomerAdminSerializer,
     CustomTokenObtainPairSerializer,
+    FirebaseSyncSerializer,
     RolePermissionConfigSerializer,
     StaffCreateSerializer,
     UserCustomPermissionSerializer,
@@ -21,6 +26,49 @@ from .serializers import (
 )
 
 User = get_user_model()
+
+
+class LegacyAuthGoneView(APIView):
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request):
+        return Response(
+            {'detail': 'This endpoint is retired. Use Firebase Authentication.'},
+            status=status.HTTP_410_GONE,
+        )
+
+    def post(self, request):
+        return Response(
+            {'detail': 'This endpoint is retired. Use Firebase Authentication.'},
+            status=status.HTTP_410_GONE,
+        )
+
+
+class FirebaseSyncView(APIView):
+    """Link a Firebase ID token to the Django profile and return effective permissions."""
+    permission_classes = [permissions.IsAuthenticated]
+
+    @extend_schema(responses=UserProfileSerializer)
+    def get(self, request):
+        return Response(UserProfileSerializer(request.user).data)
+
+    @extend_schema(request=FirebaseSyncSerializer, responses=UserProfileSerializer)
+    def post(self, request):
+        user = request.user
+        if not user.firebase_uid:
+            uid = getattr(request.auth, "get", lambda *_: None)("uid")
+            if uid:
+                user.firebase_uid = uid
+                user.save(update_fields=["firebase_uid"])
+        serializer = FirebaseSyncSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        updates = {}
+        for field, value in serializer.validated_data.items():
+            setattr(user, field, value)
+            updates[field] = value
+        if updates:
+            user.save(update_fields=list(updates))
+        return Response(UserProfileSerializer(user).data)
 
 
 class CustomLoginView(TokenObtainPairView):
@@ -224,6 +272,42 @@ class StaffViewSet(viewsets.ModelViewSet):
         if self.action == 'create':
             return StaffCreateSerializer
         return UserProfileSerializer
+
+    def perform_update(self, serializer):
+        user = serializer.instance
+        firebase_changes = {}
+        if 'email' in serializer.validated_data:
+            firebase_changes['email'] = serializer.validated_data['email']
+        if 'is_active' in serializer.validated_data:
+            firebase_changes['disabled'] = not serializer.validated_data['is_active']
+
+        if firebase_changes and user.firebase_uid:
+            try:
+                firebase_app = get_firebase_admin_app()
+                firebase_auth.update_user(user.firebase_uid, app=firebase_app, **firebase_changes)
+            except FirebaseAdminUnavailable:
+                raise
+            except Exception as exc:
+                raise serializers.ValidationError(
+                    {'firebase': f'Firebase account update failed: {exc}'}
+                ) from exc
+
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        if instance.firebase_uid:
+            try:
+                firebase_app = get_firebase_admin_app()
+                firebase_auth.delete_user(instance.firebase_uid, app=firebase_app)
+            except firebase_auth.UserNotFoundError:
+                pass
+            except FirebaseAdminUnavailable:
+                raise
+            except Exception as exc:
+                raise serializers.ValidationError(
+                    {'firebase': f'Firebase account deletion failed: {exc}'}
+                ) from exc
+        instance.delete()
 
     @action(detail=True, methods=['get', 'patch'], permission_classes=[IsOwnerOrAdmin])
     def permissions(self, request, pk=None):

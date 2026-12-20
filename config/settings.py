@@ -173,9 +173,10 @@ DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'noreply@localhost')
 # ==============================================================================
 # Django REST Framework & JWT Configuration
 # ==============================================================================
+FIREBASE_PROJECT_ID = os.getenv('FIREBASE_PROJECT_ID', 'amber-spice-restaurant')
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        'apps.accounts.firebase_auth.FirebaseAuthentication',
         'rest_framework.authentication.SessionAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': (

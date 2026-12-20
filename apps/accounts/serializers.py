@@ -4,11 +4,21 @@ from django.db.models import Sum
 from django.db import transaction
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from firebase_admin import auth as firebase_auth
+
+from .firebase_auth import FirebaseAdminUnavailable, get_firebase_admin_app
 
 from .constants import PERMISSION_CATEGORIES, PERMISSIONS
 from .models import RolePermissionConfig, UserCustomPermission
 
 User = get_user_model()
+
+
+class FirebaseSyncSerializer(serializers.Serializer):
+    phone = serializers.CharField(required=False, allow_blank=True, max_length=30)
+    first_name = serializers.CharField(required=False, allow_blank=True, max_length=150)
+    last_name = serializers.CharField(required=False, allow_blank=True, max_length=150)
+    avatar = serializers.URLField(required=False, allow_blank=True, max_length=500)
 
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
@@ -201,8 +211,7 @@ class UserRegistrationSerializer(serializers.ModelSerializer):
 
 class StaffCreateSerializer(serializers.ModelSerializer):
     """
-    Internal staff creation serializer used by Super Admin, Owner/Admin and Managers.
-    Allows creating any person with any role (Super Admin, Manager, Admin, Kitchen, Delivery, Cashier, Customer).
+    Staff account creation serializer used by Super Admin, Owner/Admin and Managers.
     """
     password = serializers.CharField(write_only=True, required=True, validators=[validate_password])
     name = serializers.CharField(write_only=True, required=False)
@@ -256,7 +265,12 @@ class StaffCreateSerializer(serializers.ModelSerializer):
         }
         normalized = str(value).strip().lower()
         if normalized in role_map:
-            return role_map[normalized]
+            role = role_map[normalized]
+            if role == User.Role.CUSTOMER:
+                raise serializers.ValidationError(
+                    'Customer accounts are created through the customer website.'
+                )
+            return role
         if RolePermissionConfig.objects.filter(role=normalized).exists():
             return normalized
 
@@ -273,6 +287,11 @@ class StaffCreateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 f"Role must be one of: {', '.join([r.value for r in valid_staff_roles])}"
             )
+        return value
+
+    def validate_email(self, value):
+        if User.objects.filter(email__iexact=value).exists():
+            raise serializers.ValidationError('An account with this email already exists.')
         return value
 
     def validate(self, attrs):
@@ -305,12 +324,39 @@ class StaffCreateSerializer(serializers.ModelSerializer):
         is_staff = role != User.Role.CUSTOMER
         is_superuser = (role == User.Role.SUPER_ADMIN)
 
-        user = User.objects.create_user(
-            password=password,
+        firebase_app = get_firebase_admin_app()
+        email = validated_data['email']
+        display_name = validated_data.get('full_name') or validated_data.get('name')
+        if not display_name:
+            display_name = ' '.join(filter(None, [
+                validated_data.get('first_name', ''),
+                validated_data.get('last_name', ''),
+            ])).strip() or validated_data.get('username')
+        try:
+            firebase_user = firebase_auth.create_user(
+                email=email,
+                password=password,
+                display_name=display_name,
+                disabled=False,
+                app=firebase_app,
+            )
+        except firebase_auth.EmailAlreadyExistsError:
+            raise serializers.ValidationError({
+                'email': 'A Firebase account already uses this email. Link an existing staff account through the explicit account-linking process.'
+            })
+        except FirebaseAdminUnavailable:
+            raise
+        except Exception as exc:
+            raise serializers.ValidationError({'firebase': f'Firebase user management failed: {exc}'})
+
+        user = User.objects.create(
+            firebase_uid=firebase_user.uid,
             is_staff=is_staff,
             is_superuser=is_superuser,
             **validated_data
         )
+        user.set_unusable_password()
+        user.save(update_fields=["password"])
 
         # Sync with StaffMember roster if staff role
         if is_staff:

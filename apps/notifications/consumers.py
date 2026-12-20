@@ -1,21 +1,26 @@
 import urllib.parse
-import jwt
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from channels.db import database_sync_to_async
-from django.conf import settings
 from django.contrib.auth import get_user_model
+from apps.accounts.firebase_auth import get_firebase_app
+from firebase_admin import auth as firebase_auth
 
 User = get_user_model()
 
 
 @database_sync_to_async
+def can_access_kitchen(user):
+    return user.has_restaurant_permission('kitchen:view_orders')
+
+
+@database_sync_to_async
 def get_user_from_token(token_str):
     try:
-        decoded = jwt.decode(token_str, settings.SECRET_KEY, algorithms=['HS256'])
-        user_id = decoded.get('user_id')
-        if not user_id:
+        decoded = firebase_auth.verify_id_token(token_str, app=get_firebase_app())
+        firebase_uid = decoded.get('uid')
+        if not firebase_uid:
             return None
-        return User.objects.filter(id=user_id, is_active=True).first()
+        return User.objects.filter(firebase_uid=firebase_uid, is_active=True).first()
     except Exception:
         return None
 
@@ -37,11 +42,8 @@ class OperationsConsumer(AsyncJsonWebsocketConsumer):
         if token:
             user = await get_user_from_token(token)
 
-        # Allow authenticated staff/admin or dev fallback
         if user and (user.is_staff or user.is_superuser or user.role in ['admin', 'super_admin', 'manager']):
             self.user = user
-        elif settings.DEBUG:
-            self.user = user  # allow dev connection
         else:
             await self.close(code=4003)
             return
@@ -52,8 +54,8 @@ class OperationsConsumer(AsyncJsonWebsocketConsumer):
         await self.send_json({
             'type': 'connection.established',
             'channel': 'operations',
-            'user': self.user.username if self.user else 'guest_dev',
-            'role': getattr(self.user, 'role', 'admin') if self.user else 'admin',
+            'user': self.user.username,
+            'role': self.user.role,
         })
 
     async def disconnect(self, close_code):
@@ -143,9 +145,7 @@ class KitchenConsumer(AsyncJsonWebsocketConsumer):
         if token:
             user = await get_user_from_token(token)
 
-        if user and (user.is_staff or user.is_superuser or user.role in ['admin', 'super_admin', 'manager', 'kitchen_staff', 'chef']):
-            self.user = user
-        elif settings.DEBUG:
+        if user and await can_access_kitchen(user):
             self.user = user
         else:
             await self.close(code=4003)
@@ -157,7 +157,7 @@ class KitchenConsumer(AsyncJsonWebsocketConsumer):
         await self.send_json({
             'type': 'connection.established',
             'channel': 'kitchen_kds',
-            'user': self.user.username if self.user else 'guest_chef',
+            'user': self.user.username,
         })
 
     async def disconnect(self, close_code):

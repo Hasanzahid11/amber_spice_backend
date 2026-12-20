@@ -13,6 +13,8 @@ from .views import (
     RolePermissionConfigViewSet,
     StaffViewSet,
     SuperAdminSetupView,
+    FirebaseSyncView,
+    LegacyAuthGoneView,
 )
 
 router = DefaultRouter()
@@ -20,19 +22,20 @@ router.register('staff', StaffViewSet, basename='staff-management')
 router.register('roles-config', RolePermissionConfigViewSet, basename='roles-config')
 
 urlpatterns = [
-    path('password-recovery/request/', RecoveryRequestView.as_view(), name='recovery-request'),
-    path('password-recovery/verify/', RecoveryVerifyView.as_view(), name='recovery-verify'),
-    path('password-recovery/confirm/', RecoveryConfirmView.as_view(), name='recovery-confirm'),
+    path('firebase/sync/', FirebaseSyncView.as_view(), name='firebase-sync'),
+    path('password-recovery/request/', LegacyAuthGoneView.as_view(), name='recovery-request'),
+    path('password-recovery/verify/', LegacyAuthGoneView.as_view(), name='recovery-verify'),
+    path('password-recovery/confirm/', LegacyAuthGoneView.as_view(), name='recovery-confirm'),
     # Authentication endpoints
-    path('register/', RegisterView.as_view(), name='auth_register'),
-    path('login/', CustomLoginView.as_view(), name='auth_login'),
-    path('superadmin/setup/', SuperAdminSetupView.as_view(), name='superadmin_setup'),
-    path('token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
-    path('logout/', LogoutView.as_view(), name='auth_logout'),
+    path('register/', LegacyAuthGoneView.as_view(), name='auth_register'),
+    path('login/', LegacyAuthGoneView.as_view(), name='auth_login'),
+    path('superadmin/setup/', LegacyAuthGoneView.as_view(), name='superadmin_setup'),
+    path('token/refresh/', LegacyAuthGoneView.as_view(), name='token_refresh'),
+    path('logout/', LegacyAuthGoneView.as_view(), name='auth_logout'),
 
     # Profile & Password management
     path('me/', CurrentUserView.as_view(), name='auth_me'),
-    path('change-password/', ChangePasswordView.as_view(), name='auth_change_password'),
+    path('change-password/', LegacyAuthGoneView.as_view(), name='auth_change_password'),
 
     # Customer directory
     path('customers/', CustomerListView.as_view(), name='customer_list'),

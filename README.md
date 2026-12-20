@@ -136,10 +136,10 @@ Once the server is running, explore the interactive documentation and try out en
 ## 🔑 Key API Endpoints
 
 ### 🔐 Authentication & Roles (`/api/v1/auth/`)
-- `POST /api/v1/auth/register/` - Customer registration (auto-generates JWT).
-- `POST /api/v1/auth/login/` - Login with username OR email. Returns tokens + user permissions matrix.
+- Customer web sign-up and sign-in use Firebase Authentication; the backend creates new Firebase identities as `customer` profiles after verified-email sync.
+- A customer identity cannot claim an existing staff profile by matching its email. Staff Firebase UIDs must be provisioned through the admin staff-management flow.
 - `GET /api/v1/auth/me/` - Retrieve current user profile and effective permissions list.
-- `GET/POST /api/v1/auth/staff/` - Manage staff accounts (Admin / Manager only).
+- `GET/POST /api/v1/auth/staff/` - Admin/Manager staff management. This endpoint provisions staff roles such as manager, chef, cashier, and delivery staff; it does not create customers.
 - `GET/PATCH /api/v1/auth/roles-config/` - View and configure permissions per role dynamically (Admin only).
 
 ### 🍲 Menu Management (`/api/v1/menu/`)

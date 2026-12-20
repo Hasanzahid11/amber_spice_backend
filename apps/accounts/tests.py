@@ -2,9 +2,11 @@ from django.contrib.auth import get_user_model
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
+from unittest.mock import patch
 
 from apps.accounts.constants import DEFAULT_ROLE_PERMISSIONS
 from apps.accounts.models import RolePermissionConfig
+from apps.accounts.serializers import StaffCreateSerializer
 from apps.menu.models import Category, Dish
 
 User = get_user_model()
@@ -76,59 +78,15 @@ class AuthAndRBACGoldStandardTests(APITestCase):
             is_available=True
         )
 
-    def test_customer_registration_success(self):
-        url = reverse('auth_register')
-        payload = {
-            'username': 'newcustomer',
-            'email': 'newcustomer@test.com',
-            'first_name': 'New',
-            'last_name': 'Customer',
-            'phone': '+1234567890',
-            'password': 'SecurePassword@123',
-            'password_confirm': 'SecurePassword@123',
-        }
-        response = self.client.post(url, payload)
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        self.assertIn('access', response.data)
-        self.assertIn('refresh', response.data)
-        self.assertEqual(response.data['user']['role'], 'customer')
+    def test_password_registration_is_retired(self):
+        response = self.client.post(reverse('auth_register'), {}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_410_GONE)
+        self.assertIn('Firebase', response.data['detail'])
 
-    def test_customer_registration_with_single_full_name_and_no_last_name(self):
-        url = reverse('auth_register')
-        payload = {
-            'email': 'singlename@test.com',
-            'full_name': 'Hridoy Developer',
-            'phone': '+353871112222',
-            'password': 'SecurePassword@123',
-            'confirm_password': 'SecurePassword@123',
-        }
-        response = self.client.post(url, payload, format='json')
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        self.assertIn('access', response.data)
-        self.assertEqual(response.data['user']['fullName'], 'Hridoy Developer')
-
-    def test_login_invalid_credentials_returns_clean_detail(self):
-        url = reverse('auth_login')
-        response = self.client.post(url, {'email': 'invalid@test.com', 'password': 'wrongpassword'}, format='json')
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('detail', response.data)
-        detail_msg = response.data['detail'][0] if isinstance(response.data['detail'], list) else response.data['detail']
-        self.assertIn('Invalid email or password', str(detail_msg))
-
-    def test_login_with_username_and_email(self):
-        url = reverse('auth_login')
-
-        # Login via username
-        res1 = self.client.post(url, {'username': 'manager_user', 'password': 'password123'})
-        self.assertEqual(res1.status_code, status.HTTP_200_OK)
-        self.assertIn('access', res1.data)
-        self.assertEqual(res1.data['user']['role'], 'manager')
-
-        # Login via email field directly (as sent by frontend forms)
-        res2 = self.client.post(url, {'email': 'manager@restaurant.com', 'password': 'password123'}, format='json')
-        self.assertEqual(res2.status_code, status.HTTP_200_OK)
-        self.assertIn('access', res2.data)
-        self.assertEqual(res2.data['user']['email'], 'manager@restaurant.com')
+    def test_password_login_is_retired(self):
+        response = self.client.post(reverse('auth_login'), {}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_410_GONE)
+        self.assertIn('Firebase', response.data['detail'])
 
     def test_user_permissions_resolution(self):
         # Kitchen Staff
@@ -187,3 +145,139 @@ class AuthAndRBACGoldStandardTests(APITestCase):
 
         config.refresh_from_db()
         self.assertIn('menu:view', config.permissions)
+
+
+class FirebaseAccountRoleBoundaryTests(APITestCase):
+    def setUp(self):
+        firebase_app = patch('apps.accounts.firebase_auth.get_firebase_app')
+        firebase_app.start()
+        self.addCleanup(firebase_app.stop)
+        self.sync_url = '/api/v1/auth/firebase/sync/'
+        self.client.credentials(HTTP_AUTHORIZATION='Bearer test-firebase-token')
+
+    @patch('apps.accounts.firebase_auth.logger.exception')
+    @patch('apps.accounts.firebase_auth.get_firebase_app', side_effect=ValueError('invalid credentials'))
+    def test_unavailable_firebase_credentials_return_service_unavailable(self, get_app, log_exception):
+        response = self.client.post(self.sync_url, {}, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(response.data['detail'].code, 'firebase_admin_unavailable')
+        get_app.assert_called_once()
+        log_exception.assert_called_once()
+
+    @patch('apps.accounts.firebase_auth.firebase_auth.verify_id_token')
+    def test_new_verified_firebase_account_is_created_as_customer(self, verify_id_token):
+        verify_id_token.return_value = {
+            'uid': 'new-customer-uid',
+            'email': 'new-customer@example.com',
+            'email_verified': True,
+            'name': 'New Customer',
+        }
+
+        response = self.client.post(self.sync_url, {}, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        user = User.objects.get(firebase_uid='new-customer-uid')
+        self.assertEqual(user.role, User.Role.CUSTOMER)
+        self.assertFalse(user.is_staff)
+        self.assertFalse(user.is_superuser)
+
+    @patch('apps.accounts.firebase_auth.firebase_auth.verify_id_token')
+    def test_customer_signup_cannot_claim_existing_staff_email(self, verify_id_token):
+        staff_user = User.objects.create_user(
+            username='existing_manager',
+            email='staff@example.com',
+            password='unused',
+            role=User.Role.SUPER_ADMIN,
+            is_staff=True,
+        )
+        verify_id_token.return_value = {
+            'uid': 'unprovisioned-staff-uid',
+            'email': staff_user.email,
+            'email_verified': True,
+        }
+
+        response = self.client.post(self.sync_url, {}, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        staff_user.refresh_from_db()
+        self.assertIsNone(staff_user.firebase_uid)
+
+    @patch('apps.accounts.firebase_auth.firebase_auth.verify_id_token')
+    def test_verified_email_cannot_replace_existing_firebase_link(self, verify_id_token):
+        customer = User.objects.create_user(
+            username='linked_customer', email='linked@example.com',
+            firebase_uid='original-uid', role=User.Role.CUSTOMER,
+        )
+        verify_id_token.return_value = {
+            'uid': 'different-uid', 'email': customer.email, 'email_verified': True,
+        }
+
+        response = self.client.post(self.sync_url, {}, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        customer.refresh_from_db()
+        self.assertEqual(customer.firebase_uid, 'original-uid')
+
+    @patch('apps.accounts.firebase_auth.firebase_auth.verify_id_token', side_effect=ValueError('bad token'))
+    def test_invalid_token_returns_bearer_authentication_challenge(self, verify_id_token):
+        response = self.client.post(self.sync_url, {}, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(response['WWW-Authenticate'], 'Bearer')
+
+    @patch('apps.accounts.firebase_auth.firebase_auth.verify_id_token')
+    def test_admin_provisioned_staff_uid_keeps_its_assigned_role(self, verify_id_token):
+        staff_user = User.objects.create_user(
+            username='provisioned_chef',
+            email='chef@example.com',
+            password='unused',
+            role=User.Role.CHEF,
+            firebase_uid='admin-created-chef-uid',
+            is_staff=True,
+        )
+        verify_id_token.return_value = {
+            'uid': staff_user.firebase_uid,
+            'email': staff_user.email,
+            'email_verified': True,
+        }
+
+        response = self.client.post(self.sync_url, {}, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['role'], User.Role.CHEF)
+
+    def test_admin_staff_creation_cannot_assign_customer_role(self):
+        serializer = StaffCreateSerializer(data={
+            'username': 'customer_from_admin',
+            'email': 'customer@example.com',
+            'password': 'StrongPassword123!',
+            'role': User.Role.CUSTOMER,
+        })
+
+        self.assertFalse(serializer.is_valid())
+        self.assertIn('role', serializer.errors)
+
+    @patch('apps.accounts.serializers.get_firebase_admin_app')
+    @patch('apps.accounts.serializers.firebase_auth.create_user')
+    @patch('apps.accounts.serializers.firebase_auth.get_user_by_email')
+    def test_staff_creation_does_not_link_an_existing_firebase_account(
+        self, get_user_by_email, create_user, get_admin_app
+    ):
+        from firebase_admin import auth
+        from rest_framework.exceptions import ValidationError
+
+        create_user.side_effect = auth.EmailAlreadyExistsError('Email exists', None, None)
+        serializer = StaffCreateSerializer(data={
+            'username': 'existing_firebase_user',
+            'email': 'existing@example.com',
+            'password': 'StrongPassword123!',
+            'role': User.Role.CHEF,
+        })
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        with self.assertRaises(ValidationError):
+            serializer.save()
+
+        get_admin_app.assert_called_once()
+        get_user_by_email.assert_not_called()
+        self.assertFalse(User.objects.filter(email='existing@example.com').exists())
