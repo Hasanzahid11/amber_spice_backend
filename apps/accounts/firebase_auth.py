@@ -159,10 +159,6 @@ class FirebaseAuthentication(authentication.BaseAuthentication):
                     raise exceptions.AuthenticationFailed(
                         'This account is already linked to another Firebase user.'
                     )
-                if not decoded.get('email_verified'):
-                    raise exceptions.AuthenticationFailed(
-                        'Verify your email address before linking this Firebase account.'
-                    )
                 user.firebase_uid = uid
                 user.save(update_fields=["firebase_uid"])
 
@@ -170,10 +166,6 @@ class FirebaseAuthentication(authentication.BaseAuthentication):
             email = decoded.get('email')
             if not email:
                 raise exceptions.AuthenticationFailed('Firebase account has no email address.')
-            if not decoded.get('email_verified'):
-                raise exceptions.AuthenticationFailed(
-                    'Verify your email address before creating a restaurant account.'
-                )
             name = decoded.get("name") or email.split("@")[0]
             name_parts = str(name).strip().split(maxsplit=1)
             username_base = email.split('@')[0].replace('.', '_').replace('+', '_')
