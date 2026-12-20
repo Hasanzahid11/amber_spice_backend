@@ -1,5 +1,6 @@
 import logging
 import os
+import threading
 from pathlib import Path
 
 import firebase_admin
@@ -11,6 +12,7 @@ from rest_framework import status, authentication, exceptions
 
 logger = logging.getLogger(__name__)
 _credential_status_logged = False
+_firebase_app_lock = threading.Lock()
 
 
 class FirebaseAdminUnavailable(exceptions.APIException):
@@ -59,14 +61,21 @@ def get_firebase_app():
     try:
         return firebase_admin.get_app()
     except ValueError:
-        credential_path = _credential_path()
-        if credential_path:
-            credential = credentials.Certificate(credential_path)
-            return firebase_admin.initialize_app(credential)
-        return firebase_admin.initialize_app(
-            AnonymousCredentials(),
-            {'projectId': settings.FIREBASE_PROJECT_ID},
-        )
+        # Multiple requests can arrive while the ASGI worker is starting. The
+        # lock makes initialization idempotent instead of allowing two callers
+        # to race into firebase_admin.initialize_app().
+        with _firebase_app_lock:
+            try:
+                return firebase_admin.get_app()
+            except ValueError:
+                credential_path = _credential_path()
+                if credential_path:
+                    credential = credentials.Certificate(credential_path)
+                    return firebase_admin.initialize_app(credential)
+                return firebase_admin.initialize_app(
+                    AnonymousCredentials(),
+                    {'projectId': settings.FIREBASE_PROJECT_ID},
+                )
 
 
 def get_firebase_admin_app():
