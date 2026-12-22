@@ -197,6 +197,7 @@ class DeliveryJob(models.Model):
     delivery_verified_at = models.DateTimeField(null=True, blank=True)
     customer_confirmed_receipt = models.BooleanField(default=False)
     customer_confirmed_at = models.DateTimeField(null=True, blank=True)
+    customer_arrival_acknowledged_at = models.DateTimeField(null=True, blank=True)
     customer_payment_marked_at = models.DateTimeField(null=True, blank=True)
     customer_payment_medium = models.CharField(max_length=30, blank=True)
     issue_code = models.CharField(max_length=30, blank=True)

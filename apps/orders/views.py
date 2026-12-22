@@ -44,7 +44,7 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Retrie
                 'collect_cash': CashCollectionSerializer}.get(self.action, OrderSerializer)
 
     def get_permissions(self):
-        if self.action in ['create', 'track', 'track_arrived', 'quote']:
+        if self.action in ['create', 'track', 'track_arrived', 'track_acknowledge_arrival', 'quote']:
             return [permissions.AllowAny()]
         if self.action == 'kitchen':
             return [CanAccessKitchenKDS()]
@@ -211,6 +211,20 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Retrie
             issue_note=issue_note,
             actor=actor,
         )
+        order.refresh_from_db()
+        return Response(OrderSerializer(order).data)
+
+    @extend_schema(
+        responses=OrderSerializer,
+        description='Customer acknowledges that the rider has arrived. This unlocks the receipt handoff step.',
+    )
+    @action(detail=False, methods=['post'], url_path=r'track/(?P<order_number>[\w\-]+)/acknowledge-arrival')
+    @transaction.atomic
+    def track_acknowledge_arrival(self, request, order_number=None):
+        order = get_object_or_404(self.queryset.select_for_update(of=('self',)), order_number__iexact=order_number)
+        actor = request.user if request.user.is_authenticated else None
+        from .delivery_workflow import DeliveryWorkflow
+        DeliveryWorkflow.acknowledge_arrival(order, actor=actor)
         order.refresh_from_db()
         return Response(OrderSerializer(order).data)
 

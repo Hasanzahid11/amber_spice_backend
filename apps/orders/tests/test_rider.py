@@ -4,7 +4,6 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from drf_spectacular.generators import SchemaGenerator
 from rest_framework.test import APIClient, APITestCase
-from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.orders.models import DeliveryEvent, DeliveryJob, Order, OrderItem
 from apps.orders.delivery_workflow import DeliveryWorkflow
@@ -57,7 +56,7 @@ class RiderWorkspaceTests(APITestCase):
         self.assertEqual(me.data['pendingAssignments'], 1)
         self.assertEqual(self.action('accept').status_code, 400)
         self.start_shift()
-        for action, stage in [('accept', 'accepted'), ('pickup', 'picked_up'), ('arrive', 'arrived'), ('complete', 'delivered')]:
+        for action, stage in [('accept', 'accepted'), ('pickup', 'picked_up'), ('arrive', 'arrived')]:
             if action == 'pickup':
                 self.release_kitchen()
             response = self.action(action)
@@ -65,6 +64,18 @@ class RiderWorkspaceTests(APITestCase):
             self.assertEqual(response.data['delivery']['stage'], stage)
             replay = self.action(action)
             self.assertEqual(replay.status_code, 200, replay.data)
+        customer_client = APIClient()
+        customer_client.force_authenticate(self.customer)
+        self.assertEqual(customer_client.post(f'/api/v1/orders/track/{self.order.order_number}/acknowledge-arrival/').status_code, 200)
+        confirmed = customer_client.post(
+            f'/api/v1/orders/track/{self.order.order_number}/confirm-delivery/',
+            {'received': True, 'markPaid': True, 'paymentMedium': 'cash'},
+            format='json',
+        )
+        self.assertEqual(confirmed.status_code, 200, confirmed.data)
+        response = self.action('complete')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['delivery']['stage'], 'delivered')
         self.assertEqual(self.client.get('/api/v1/rider/jobs/').data['count'], 1)
         blocked = self.client.patch('/api/v1/rider/me/', {'on_duty': False}, format='json')
         self.assertEqual(blocked.status_code, 400)
@@ -74,8 +85,10 @@ class RiderWorkspaceTests(APITestCase):
         self.assertEqual(DeliveryEvent.objects.filter(order=self.order, action='cash_collected').count(), 1)
         self.assertEqual(DeliveryEvent.objects.get(order=self.order, action='cash_collected').amount, Decimal('19.50'))
         fresh = APIClient()
-        fresh.credentials(HTTP_AUTHORIZATION=f'Bearer {RefreshToken.for_user(self.rider).access_token}')
-        saved = fresh.get(f'/api/v1/rider/jobs/{self.order.id}/').data
+        fresh.force_authenticate(self.rider)
+        saved_response = fresh.get(f'/api/v1/rider/jobs/{self.order.id}/')
+        self.assertEqual(saved_response.status_code, 200, saved_response.data)
+        saved = saved_response.data
         self.assertEqual(saved['delivery']['stage'], 'delivered')
         self.assertTrue(saved['delivery']['arrivedAt'])
         self.assertTrue(saved['delivery']['cashCollectedAt'])

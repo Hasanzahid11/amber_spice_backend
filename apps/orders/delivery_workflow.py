@@ -82,6 +82,13 @@ class DeliveryWorkflow:
             from .handover import KitchenHandover
             if not verification:
                 raise ValidationError({'detail': 'Use the bag-ticket verification form to confirm this handover.'})
+            if action == 'complete':
+                if not job.customer_arrival_acknowledged_at:
+                    raise ValidationError({'detail': 'Wait for the customer to acknowledge your arrival.'})
+                if not job.customer_confirmed_receipt:
+                    raise ValidationError({'detail': 'Wait for the customer to confirm receipt.'})
+                if order.payment_status == 'pending' and not job.customer_payment_marked_at:
+                    raise ValidationError({'detail': 'Wait for the customer to submit payment, then approve it.'})
             KitchenHandover.verify(job, order, delivery=action == 'complete', **verification)
             if action == 'pickup':
                 job.pickup_verified_at = timezone.now()
@@ -142,8 +149,8 @@ class DeliveryWorkflow:
         if order.status == 'cancelled':
             raise ValidationError({'detail': 'This order has been cancelled.'})
         job = cls.job(order)
-        if job.stage not in ['picked_up', 'arrived', 'delivered']:
-            raise ValidationError({'detail': 'Your rider has not picked up this order yet.'})
+        if job.stage not in ['arrived', 'delivered']:
+            raise ValidationError({'detail': 'Your rider has not arrived at the delivery address yet.'})
 
         now = timezone.now()
         if not received:
@@ -176,6 +183,19 @@ class DeliveryWorkflow:
         return job
 
     @classmethod
+    def acknowledge_arrival(cls, order, actor=None):
+        if order.dining_type != 'delivery' or order.status == 'cancelled':
+            raise ValidationError({'detail': 'Arrival acknowledgement is only available for active deliveries.'})
+        job = cls.job(order)
+        if job.stage != 'arrived':
+            raise ValidationError({'detail': 'Your rider has not arrived at the delivery address yet.'})
+        if not job.customer_arrival_acknowledged_at:
+            job.customer_arrival_acknowledged_at = timezone.now()
+            job.save(update_fields=['customer_arrival_acknowledged_at', 'updated_at'])
+            cls.event(order, actor, 'customer_acknowledged_arrival', 'Customer acknowledged rider arrival.')
+        return job
+
+    @classmethod
     def record_cash(cls, order, user):
         if order.payment_status == 'refunded':
             raise ValidationError({'detail': 'Cannot collect payment on a refunded order.'})
@@ -183,6 +203,10 @@ class DeliveryWorkflow:
             job = cls.job(order)
             if job.stage not in ['arrived', 'delivered'] and order.status != 'delivered':
                 raise ValidationError({'detail': 'Arrive at the delivery address or complete handover before approving payment.'})
+            if not job.customer_arrival_acknowledged_at or not job.customer_confirmed_receipt:
+                raise ValidationError({'detail': 'Wait for the customer to acknowledge arrival and confirm receipt.'})
+            if not job.customer_payment_marked_at:
+                raise ValidationError({'detail': 'The customer must submit payment before the rider approves it.'})
         elif order.status != 'delivered':
             raise ValidationError({'detail': 'Record cash only after delivery or collection handover.'})
 
@@ -259,8 +283,9 @@ class DeliveryWorkflow:
             elif job.stage == 'picked_up':
                 actions.append('arrive')
             elif job.stage == 'arrived':
-                actions.append('complete')
-                if order.payment_status == 'pending':
+                if job.customer_arrival_acknowledged_at and job.customer_confirmed_receipt and order.payment_status != 'pending':
+                    actions.append('complete')
+                if order.payment_status == 'pending' and job.customer_payment_marked_at and job.customer_confirmed_receipt:
                     actions.append('collect-cash')
             elif job.stage == 'returning':
                 actions.append('confirm-return')

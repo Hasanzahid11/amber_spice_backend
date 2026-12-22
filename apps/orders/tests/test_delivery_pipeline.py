@@ -130,6 +130,13 @@ class DeliveryPipelineTests(APITestCase):
         self.assertEqual(self.client.post(f'/api/v1/rider/jobs/{pk}/pickup/', {'ticket_code': ticket.data['ticketCode'], 'bag_count': 1}, format='json').status_code, 200)
         self.assertEqual(self.client.post(f'/api/v1/orders/{pk}/collect-cash/', {'payment_status': 'paid'}, format='json').status_code, 400)
         self.assertEqual(self.client.post(f'/api/v1/rider/jobs/{pk}/arrive/').status_code, 200)
+        self.client.force_authenticate(self.customer)
+        self.assertEqual(self.client.post(f'/api/v1/orders/track/{created["orderNumber"]}/acknowledge-arrival/').status_code, 200)
+        confirmed = self.client.post(f'/api/v1/orders/track/{created["orderNumber"]}/confirm-delivery/', {
+            'received': True, 'markPaid': True, 'paymentMedium': 'cash',
+        }, format='json')
+        self.assertEqual(confirmed.status_code, 200, confirmed.data)
+        self.client.force_authenticate(self.driver)
         self.assertEqual(self.client.post(f'/api/v1/rider/jobs/{pk}/complete/', {'ticket_code': ticket.data['ticketCode'], 'bag_count': 1, 'recipient_confirmed': True}, format='json').status_code, 200)
         payment = self.client.post(f'/api/v1/orders/{pk}/collect-cash/', {'payment_status': 'paid'}, format='json')
         self.assertEqual(payment.status_code, 200)

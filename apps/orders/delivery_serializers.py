@@ -19,6 +19,7 @@ class DeliverySummarySerializer(serializers.ModelSerializer):
     deliveryVerifiedAt = serializers.DateTimeField(source='delivery_verified_at', allow_null=True)
     customerConfirmedReceipt = serializers.BooleanField(source='customer_confirmed_receipt')
     customerConfirmedAt = serializers.DateTimeField(source='customer_confirmed_at', allow_null=True)
+    customerArrivalAcknowledgedAt = serializers.DateTimeField(source='customer_arrival_acknowledged_at', allow_null=True)
     customerPaymentMarkedAt = serializers.DateTimeField(source='customer_payment_marked_at', allow_null=True)
     customerPaymentMedium = serializers.CharField(source='customer_payment_medium')
     bagCount = serializers.IntegerField(source='bag_count')
@@ -30,6 +31,7 @@ class DeliverySummarySerializer(serializers.ModelSerializer):
             'cashCollectedAt', 'returnRequestedAt', 'returnedAt', 'hasIssue',
             'kitchenHandoverAt', 'pickupVerifiedAt', 'deliveryVerifiedAt',
             'customerConfirmedReceipt', 'customerConfirmedAt',
+            'customerArrivalAcknowledgedAt',
             'customerPaymentMarkedAt', 'customerPaymentMedium', 'bagCount',
         ]
 

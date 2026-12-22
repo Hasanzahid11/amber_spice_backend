@@ -223,3 +223,64 @@ class FirebaseWebSocketAuthTests(TestCase):
         connected, _ = async_to_sync(connect)()
 
         self.assertFalse(connected)
+
+
+class CustomerInboxTests(TestCase):
+    url = '/api/v1/notifications/'
+
+    def setUp(self):
+        self.client = APIClient()
+        self.owner = User.objects.create_user(username='buyer', email='buyer@example.com', role='customer')
+        self.order = Order.objects.create(
+            order_number='ORD-INBOX', customer=self.owner, customer_name='Buyer',
+            dining_type='delivery', total_amount='15.00', status='pending',
+        )
+        self.client.force_authenticate(self.owner)
+
+    def test_order_delivery_and_message_updates_survive_reload(self):
+        from uuid import uuid4
+        from apps.orders.models import OrderEvent, DeliveryEvent, DeliveryMessage
+
+        OrderEvent.objects.create(order=self.order, status='ready')
+        arrival = DeliveryEvent.objects.create(order=self.order, action='arrived')
+        arrival.save()
+        for role in ('rider', 'customer'):
+            DeliveryMessage.objects.create(order=self.order, sender_role=role, sender_name=role,
+                                           body='private conversation', client_message_id=uuid4())
+        DeliveryEvent.objects.create(order=self.order, action='cash_collected')
+        inbox = self.url + '?audience=customer'
+        page = self.client.get(inbox).json()
+        self.assertEqual(page['unreadCount'], 4)
+        self.assertEqual([item['data']['event'] for item in page['results']],
+                         ['cash_collected', 'message', 'arrived', 'ready'])
+        self.assertNotIn('private conversation', str(page))
+        item = page['results'][2]
+        self.assertEqual(item['data']['orderNumber'], self.order.order_number)
+        self.assertEqual(self.client.patch(f"{self.url}{item['id']}/read/?audience=customer").status_code, 200)
+        self.assertTrue(self.client.get(inbox).json()['results'][2]['isRead'])
+        self.assertEqual(self.client.get(inbox + '&page_size=1').json()['unreadCount'], 3)
+        self.assertEqual(self.client.post(self.url + 'mark-all-read/?audience=customer').json()['markedCount'], 3)
+        self.assertEqual(self.client.get(inbox + '&unread=true').json()['count'], 0)
+
+    def test_private_even_from_staff_and_other_buyers(self):
+        from apps.orders.models import DeliveryEvent
+
+        DeliveryEvent.objects.create(order=self.order, action='arrived')
+        notice = Notification.objects.get(target_role='customer')
+        for role in ('admin', 'customer'):
+            other = User.objects.create_user(username=role, email=f'{role}@example.com', role=role)
+            self.client.force_authenticate(other)
+            for query in ('', '?audience=customer'):
+                self.assertEqual(self.client.get(self.url + query).json()['count'], 0)
+                self.assertEqual(self.client.patch(f'{self.url}{notice.pk}/read/{query}').status_code, 404)
+                self.client.post(self.url + 'mark-all-read/' + query)
+        notice.refresh_from_db()
+        self.assertFalse(notice.is_read)
+
+    def test_guest_order_does_not_create_an_inbox_item(self):
+        from apps.orders.models import OrderEvent
+
+        self.order.customer = None
+        self.order.save()
+        OrderEvent.objects.create(order=self.order, status='pending')
+        self.assertFalse(Notification.objects.filter(target_role='customer').exists())
