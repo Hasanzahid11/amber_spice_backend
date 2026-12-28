@@ -1,9 +1,9 @@
 import uuid
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from rest_framework.test import APIClient, APITestCase
-from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.orders.models import Order, OrderItem, RiderProfile, DeliveryJob, DeliveryMessage, DeliveryEvent
 from apps.orders.delivery_workflow import DeliveryWorkflow
@@ -87,7 +87,9 @@ class HandoverAndContactTests(APITestCase):
         self.client.force_authenticate(self.manager)
         self.assertEqual(self.handover(bag_count=1).status_code, 400)
 
-    def test_contact_opens_after_pickup_and_closes_after_verified_delivery(self):
+    @patch('apps.accounts.firebase_auth.get_firebase_app')
+    @patch('apps.accounts.firebase_auth.firebase_auth.verify_id_token')
+    def test_contact_opens_after_pickup_and_closes_after_verified_delivery(self, verify_token, _app):
         self.client.force_authenticate(self.customer)
         self.assertFalse(self.client.get(self.contact_url).data['canSend'])
         self.assertEqual(self.client.get(self.contact_url).data['rider']['phone'], '')
@@ -108,9 +110,18 @@ class HandoverAndContactTests(APITestCase):
         self.assertEqual(reply.status_code, 201, reply.data)
         self.assertEqual(reply.data['senderRole'], 'rider')
         fresh = APIClient()
-        fresh.credentials(HTTP_AUTHORIZATION=f'Bearer {RefreshToken.for_user(self.customer).access_token}')
+        self.customer.firebase_uid = 'chat-buyer-uid'
+        self.customer.save(update_fields=['firebase_uid'])
+        verify_token.return_value = {'uid': self.customer.firebase_uid, 'email': self.customer.email}
+        fresh.credentials(HTTP_AUTHORIZATION='Bearer test-firebase-token')
         self.assertEqual(len(fresh.get(self.messages_url).data['messages']), 2)
-        self.rider_client.post(self.rider_url + 'arrive/')
+        self.assertEqual(self.rider_client.post(self.rider_url + 'arrive/').status_code, 200)
+        track = f'/api/v1/orders/track/{self.order.order_number}/'
+        self.assertEqual(fresh.post(track + 'acknowledge-arrival/').status_code, 200)
+        confirmed = fresh.post(track + 'confirm-delivery/', {
+            'received': True, 'markPaid': True, 'paymentMedium': 'cash',
+        }, format='json')
+        self.assertEqual(confirmed.status_code, 200, confirmed.data)
         self.assertEqual(self.rider_client.post(self.rider_url + 'complete/', {'ticket_code': 'WRONG000', 'bag_count': 2, 'recipient_confirmed': True}, format='json').status_code, 400)
         self.assertEqual(self.rider_client.post(self.rider_url + 'complete/', {'ticket_code': self.code, 'bag_count': 2, 'recipient_confirmed': False}, format='json').status_code, 400)
         completed = self.rider_client.post(self.rider_url + 'complete/', {'ticket_code': self.code, 'bag_count': 2, 'recipient_confirmed': True}, format='json')

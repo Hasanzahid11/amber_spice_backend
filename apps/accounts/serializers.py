@@ -420,6 +420,24 @@ class UserProfileSerializer(serializers.ModelSerializer):
         return obj.get_full_name() or obj.username
 
 
+class CurrentUserProfileSerializer(UserProfileSerializer):
+    class Meta(UserProfileSerializer.Meta):
+        read_only_fields = [*UserProfileSerializer.Meta.read_only_fields, 'uuid', 'email', 'is_vip', 'is_active']
+
+    def validate(self, attrs):
+        email = self.initial_data.get('email', self.instance.email)
+        if str(email).strip().casefold() != self.instance.email.casefold():
+            raise serializers.ValidationError({'email': 'Change your email through Firebase verification.'})
+        return attrs
+
+    def update(self, instance, validated_data):
+        if validated_data:
+            for field, value in validated_data.items():
+                setattr(instance, field, value)
+            instance.save(update_fields=list(validated_data))
+        return instance
+
+
 class ChangePasswordSerializer(serializers.Serializer):
     old_password = serializers.CharField(required=True)
     new_password = serializers.CharField(required=True, validators=[validate_password])

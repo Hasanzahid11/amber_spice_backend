@@ -156,12 +156,18 @@ class OrderSerializer(serializers.ModelSerializer):
         return None
 
 class OrderQuoteSerializer(serializers.Serializer):
+    delivery_latitude = serializers.FloatField(required=False, allow_null=True)
+    delivery_longitude = serializers.FloatField(required=False, allow_null=True)
     items = OrderItemCreateSerializer(many=True, allow_empty=False, max_length=100)
     dining_type = serializers.ChoiceField(choices=Order.DiningType.choices, default='delivery')
     coupon_code = serializers.CharField(required=False, allow_blank=True, max_length=40)
 
     def to_internal_value(self, data):
         data = data.copy()
+        if 'deliveryLatitude' in data:
+            data['delivery_latitude'] = data.pop('deliveryLatitude')
+        if 'deliveryLongitude' in data:
+            data['delivery_longitude'] = data.pop('deliveryLongitude')
         if 'diningType' in data:
             data['dining_type'] = data.pop('diningType')
         if 'couponCode' in data:
@@ -170,7 +176,7 @@ class OrderQuoteSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         # Validate catalog selections even for quote requests.
-        _, totals = price_items(attrs['items'], attrs['dining_type'])
+        _, totals = price_items(attrs['items'], attrs['dining_type'], attrs)
         apply_promotion(totals, attrs.get('coupon_code'), self.context.get('request').user if self.context.get('request') else None)
         return attrs
 
@@ -260,21 +266,6 @@ class OrderCreateSerializer(serializers.ModelSerializer):
                 postcode = attrs.get('delivery_postal_code', '').upper().replace(' ', '')
                 if not postcode.startswith(tuple(profile.delivery_postcode_prefixes)):
                     raise serializers.ValidationError({'delivery_postal_code': 'This address is outside the configured delivery area. Select collection or another address.'})
-            d_lat = attrs.pop('delivery_latitude', None)
-            d_lng = attrs.pop('delivery_longitude', None)
-            if d_lat is not None and d_lng is not None and profile and profile.latitude is not None and profile.longitude is not None:
-                import math
-                r_lat, r_lng = float(profile.latitude), float(profile.longitude)
-                dlat = math.radians(float(d_lat) - r_lat)
-                dlng = math.radians(float(d_lng) - r_lng)
-                a = math.sin(dlat / 2) ** 2 + math.cos(math.radians(r_lat)) * math.cos(math.radians(float(d_lat))) * math.sin(dlng / 2) ** 2
-                distance_km = 6371.0 * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
-                max_radius = float(profile.delivery_radius_km or 8.0)
-                if distance_km > max_radius:
-                    raise serializers.ValidationError({'delivery_address': f'Your location is {distance_km:.1f} km away. We deliver within {max_radius:.0f} km of the restaurant. Please switch to Takeaway Collection.'})
-        else:
-            attrs.pop('delivery_latitude', None)
-            attrs.pop('delivery_longitude', None)
         if dining_type == 'dine-in' and not attrs.get('table_number'):
             raise serializers.ValidationError({'table_number': 'Select a table for dine-in.'})
         if dining_type == 'dine-in':
@@ -285,7 +276,7 @@ class OrderCreateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'payment_method': 'Online payments are not configured. Select cash.'})
         if attrs.get('scheduled_for') and attrs['scheduled_for'] <= timezone.now():
             raise serializers.ValidationError({'scheduled_for': 'Select a future date and time.'})
-        _, totals = price_items(attrs['items'], dining_type)
+        _, totals = price_items(attrs['items'], dining_type, attrs, require_pin=True)
         totals, _ = apply_promotion(totals, attrs.get('coupon_code'), self.context.get('request').user if self.context.get('request') else None)
         if 'total_amount' in attrs and attrs['total_amount'] != totals['total_amount']:
             raise serializers.ValidationError({'total_amount': 'Prices have changed. Refresh the quote and confirm again.'})
@@ -297,7 +288,11 @@ class OrderCreateSerializer(serializers.ModelSerializer):
         request = self.context.get('request')
         customer = request.user if request and request.user.is_authenticated else None
 
-        priced_items, totals = price_items(items_data, validated_data.get('dining_type', 'dine-in'))
+        priced_items, totals = price_items(
+            items_data, validated_data.get('dining_type', 'dine-in'), validated_data, require_pin=True,
+        )
+        validated_data.pop('delivery_latitude', None)
+        validated_data.pop('delivery_longitude', None)
         totals, promotion = apply_promotion(totals, validated_data.get('coupon_code'), customer, lock=True)
         if 'total_amount' in validated_data and validated_data['total_amount'] != totals['total_amount']:
             raise serializers.ValidationError({'total_amount': 'The quote changed. Refresh and confirm again.'})

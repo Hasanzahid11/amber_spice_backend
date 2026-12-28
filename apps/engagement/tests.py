@@ -185,3 +185,33 @@ class ContactMessageTests(APITestCase):
         self.assertEqual(patch_res.data['status'], 'resolved')
         msg.refresh_from_db()
         self.assertEqual(msg.status, 'resolved')
+
+
+class RestaurantContactTests(APITestCase):
+    def test_manager_saves_contact_details_for_public_page(self):
+        RolePermissionConfig.objects.create(role='manager', permissions=['settings:manage'])
+        manager = User.objects.create_user(username='contact_manager', email='manager@example.com', role='manager')
+        url = '/api/v1/content/restaurant/'
+        contact = {'phone': '+353 1 555 0101', 'email': 'info@example.com', 'address': '1 High St', 'city': 'Carlow'}
+        self.client.force_authenticate(manager)
+        created = self.client.post(url, {
+            'name': 'Test Kitchen', **contact, 'delivery_fee': 2,
+            'free_delivery_threshold': 30, 'included_vat_percent': 13.5,
+        }, format='json')
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED, created.data)
+        detail = f"{url}{created.data['id']}/"
+
+        self.client.force_authenticate(None)
+        saved = self.client.get(url).json()['results'][0]
+        self.assertEqual({key: saved[key] for key in contact}, contact)
+        changes = {'phone': '', 'email': 'updated@example.com', 'address': '2 Main St'}
+        denied = self.client.patch(detail, changes, format='json')
+        self.assertIn(denied.status_code, [status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN])
+
+        self.client.force_authenticate(manager)
+        edited = self.client.patch(detail, changes, format='json')
+        self.assertEqual(edited.status_code, status.HTTP_200_OK, edited.data)
+        self.client.force_authenticate(None)
+        refreshed = self.client.get(url).json()['results'][0]
+        self.assertEqual({key: refreshed[key] for key in changes}, changes)
+        self.assertTrue(refreshed['ordering_enabled'])

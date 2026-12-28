@@ -38,7 +38,20 @@ class OrderAPITests(APITestCase):
         self.mock_task = patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_guest_customer_can_create_order(self):
+    def test_guest_cannot_order_delivery_or_takeaway(self):
+        for mode in ('delivery', 'takeaway'):
+            with self.subTest(mode=mode):
+                response = self.client.post(self.list_url, {
+                    'diningType': mode, 'customerName': 'Guest', 'customerPhone': '0871234567',
+                    'deliveryAddress': '12 Grafton Street', 'paymentMethod': 'cash',
+                    'items': [{'dishId': self.dish.id, 'quantity': 1}],
+                }, format='json')
+                self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertFalse(Order.objects.exists())
+        self.mock_task.apply_async.assert_not_called()
+
+    def test_authenticated_customer_can_create_delivery(self):
+        self.client.force_authenticate(user=self.customer)
         payload = {
             'customerName': 'Rahim Uddin',
             'customerPhone': '+353 87 123 4567',
@@ -71,6 +84,7 @@ class OrderAPITests(APITestCase):
 
         # Check DB
         order = Order.objects.get(order_number=response.data['orderNumber'])
+        self.assertEqual(order.customer, self.customer)
         self.assertEqual(order.customer_name, 'Rahim Uddin')
         self.assertEqual(order.items.count(), 1)
         self.assertEqual(order.dining_type, 'delivery')
@@ -123,6 +137,7 @@ class OrderAPITests(APITestCase):
         self.assertEqual(len(response.data['items']), 1)
 
     def test_client_cannot_tamper_with_order_amount_or_item_price(self):
+        self.client.force_authenticate(user=self.customer)
         tampered_total_payload = {
             'customer_name': 'Tamper Test',
             'dining_type': 'takeaway',

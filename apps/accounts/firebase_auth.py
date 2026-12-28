@@ -8,6 +8,7 @@ from firebase_admin import auth as firebase_auth, credentials
 from google.auth.credentials import AnonymousCredentials
 from drf_spectacular.extensions import OpenApiAuthenticationExtension
 from django.conf import settings
+from django.db import IntegrityError, transaction
 from rest_framework import status, authentication, exceptions
 
 logger = logging.getLogger(__name__)
@@ -188,4 +189,33 @@ class FirebaseAuthentication(authentication.BaseAuthentication):
         if not user.is_active:
             raise exceptions.AuthenticationFailed('This account has been deactivated.')
 
+        email = (decoded.get("email") or "").strip()
+        if email and email.casefold() != user.email.casefold():
+            self._sync_email(user, email, firebase_app)
+
         return (user, decoded)
+
+    @staticmethod
+    def _sync_email(user, email, firebase_app):
+        # A previously issued token can still contain the old email.
+        try:
+            record = firebase_auth.get_user(user.firebase_uid, app=firebase_app)
+        except firebase_auth.UserNotFoundError as exc:
+            raise exceptions.AuthenticationFailed('Firebase account no longer exists.') from exc
+        except Exception as exc:
+            raise FirebaseAdminUnavailable() from exc
+
+        if (record.disabled or not record.email_verified
+                or (record.email or '').casefold() != email.casefold()):
+            raise exceptions.AuthenticationFailed('Verify your new email and sign in again.')
+
+        User = type(user)
+        conflict = 'This email is linked to another account. Contact support.'
+        try:
+            with transaction.atomic():
+                if User.objects.exclude(pk=user.pk).filter(email__iexact=email).exists():
+                    raise exceptions.AuthenticationFailed(conflict)
+                user.email = record.email
+                user.save(update_fields=['email'])
+        except IntegrityError as exc:
+            raise exceptions.AuthenticationFailed(conflict) from exc

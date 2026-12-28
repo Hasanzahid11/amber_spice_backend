@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 from django.conf import settings
 from django.db import models
 
@@ -32,8 +34,9 @@ class RestaurantProfile(models.Model):
     opening_hours = models.TextField(blank=True)
     latitude = models.DecimalField(max_digits=10, decimal_places=7, null=True, blank=True)
     longitude = models.DecimalField(max_digits=11, decimal_places=7, null=True, blank=True)
-    delivery_radius_km = models.DecimalField(max_digits=5, decimal_places=2, default='8.00')
+    delivery_radius_km = models.DecimalField(max_digits=5, decimal_places=2, default='10.00')
     delivery_postcode_prefixes = models.JSONField(default=list, blank=True)
+    outer_delivery_surcharge = models.DecimalField(max_digits=8, decimal_places=2, default=0)
     delivery_fee = models.DecimalField(max_digits=8, decimal_places=2, default=2)
     free_delivery_threshold = models.DecimalField(max_digits=10, decimal_places=2, default=30)
     included_vat_percent = models.DecimalField(max_digits=5, decimal_places=2, default='13.50')
@@ -46,6 +49,24 @@ class Faq(models.Model):
     category = models.CharField(max_length=80, default='General')
     is_active = models.BooleanField(default=True)
     display_order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['display_order', 'id']
+
+
+def chef_photo_path(instance, filename):
+    return f'chefs/{uuid4().hex}.{filename.rsplit(".", 1)[-1]}'
+
+
+class ChefProfile(models.Model):
+    name = models.CharField(max_length=100)
+    designation = models.CharField(max_length=100)
+    image = models.ImageField(upload_to=chef_photo_path)
+    experience = models.CharField(max_length=100, blank=True)
+    description = models.TextField(max_length=1500)
+    specialties = models.CharField(max_length=300, blank=True)
+    display_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=False)
 
     class Meta:
         ordering = ['display_order', 'id']

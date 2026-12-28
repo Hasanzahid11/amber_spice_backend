@@ -22,6 +22,7 @@ from .serializers import (
     StaffCreateSerializer,
     UserCustomPermissionSerializer,
     UserProfileSerializer,
+    CurrentUserProfileSerializer,
     UserRegistrationSerializer,
 )
 
@@ -195,8 +196,9 @@ class CurrentUserView(APIView):
         serializer = UserProfileSerializer(request.user)
         return Response(serializer.data)
 
+    @extend_schema(request=CurrentUserProfileSerializer, responses=UserProfileSerializer)
     def patch(self, request):
-        serializer = UserProfileSerializer(request.user, data=request.data, partial=True)
+        serializer = CurrentUserProfileSerializer(request.user, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response(serializer.data)

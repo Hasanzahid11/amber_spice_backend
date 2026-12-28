@@ -28,6 +28,7 @@ class DeliveryPipelineTests(APITestCase):
         DishExtraOption.objects.create(dish=cls.dish, name='Raita', price='1.50')
 
     def setUp(self):
+        self.client.force_authenticate(self.customer)
         patcher = patch('apps.orders.views.process_new_order_notification')
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -79,8 +80,8 @@ class DeliveryPipelineTests(APITestCase):
         second = self.client.post('/api/v1/orders/', payload, format='json')
         self.assertEqual((first.status_code, second.status_code), (201, 200))
         self.assertEqual(first.data['id'], second.data['id'])
-        self.assertEqual(first.data['customerContactToken'], second.data['customerContactToken'])
-        self.assertEqual(first.data['customerContactToken'], str(Order.objects.get(pk=first.data['id']).customer_chat_token))
+        self.assertNotIn('customerContactToken', first.data)
+        self.assertNotIn('customerContactToken', second.data)
         public = self.client.get(f"/api/v1/orders/track/{first.data['orderNumber']}/")
         self.assertNotIn('customerContactToken', public.data)
         self.assertEqual(Order.objects.count(), 1)
@@ -88,6 +89,9 @@ class DeliveryPipelineTests(APITestCase):
         self.assertEqual(self.dish.orders_count, 1)
         conflict = self.client.post('/api/v1/orders/', {**payload, 'customerName': 'Different'}, format='json')
         self.assertEqual(conflict.status_code, 409)
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.post('/api/v1/orders/', payload, format='json').status_code, 401)
+        self.assertEqual(Order.objects.count(), 1)
 
     def test_linked_checkout_uses_owner_jwt_instead_of_exposing_guest_credentials(self):
         self.client.force_authenticate(self.customer)
@@ -160,7 +164,7 @@ class DeliveryPipelineTests(APITestCase):
         self.assertEqual(self.update(created['id'], 'preparing').status_code, 400)
         self.assertEqual(self.update(created['id'], 'cancelled').status_code, 200)
         self.assertEqual(self.update(created['id'], 'preparing').status_code, 400)
-        self.client.force_authenticate(None)
+        self.client.force_authenticate(self.customer)
         takeaway = self.create_order(diningType='takeaway')
         self.assertEqual(takeaway['deliveryFee'], '0.00')
         self.client.force_authenticate(self.manager)

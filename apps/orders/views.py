@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 
 @extend_schema_view(
     create=extend_schema(request=OrderCreateSerializer, responses={201: CheckoutResponseSerializer, 200: CheckoutResponseSerializer},
-                         description='Guest or JWT customer checkout. Catalog prices and totals are server calculated. Cash only until a payment provider is configured. Reuse client_request_id UUID for safe retries of the identical request.'),
+                         description='Bearer authentication required for all orders, including delivery and takeaway. Catalog prices and totals are server calculated. Cash only until a payment provider is configured. Reuse client_request_id UUID for safe retries of the identical request.'),
     list=extend_schema(description='JWT required. Customers see only their own orders; delivery staff only their assigned deliveries; operators require orders:view.'),
 )
 class OrderViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
@@ -44,7 +44,7 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Retrie
                 'collect_cash': CashCollectionSerializer}.get(self.action, OrderSerializer)
 
     def get_permissions(self):
-        if self.action in ['create', 'track', 'track_arrived', 'track_acknowledge_arrival', 'quote']:
+        if self.action in ['track', 'track_arrived', 'track_acknowledge_arrival', 'quote']:
             return [permissions.AllowAny()]
         if self.action == 'kitchen':
             return [CanAccessKitchenKDS()]
@@ -127,7 +127,7 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Retrie
     def quote(self, request):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        _, totals = price_items(serializer.validated_data['items'], serializer.validated_data['dining_type'])
+        _, totals = price_items(serializer.validated_data['items'], serializer.validated_data['dining_type'], serializer.validated_data)
         totals, promotion = apply_promotion(totals, serializer.validated_data.get('coupon_code'), request.user)
         return Response({
             'subtotal': str(totals['subtotal']),

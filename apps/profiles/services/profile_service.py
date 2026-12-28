@@ -1,8 +1,6 @@
-from django.contrib.auth import get_user_model
 from rest_framework import serializers
 from apps.profiles.models import UserProfile, UserPreferences
 
-User = get_user_model()
 
 
 class ProfileService:
@@ -36,21 +34,8 @@ class ProfileService:
                 user.last_name = str(data['last_name']).strip()
                 user_updated = True
 
-        # 2. Update Email with uniqueness validation
-        if 'email' in data and data['email']:
-            new_email = str(data['email']).strip().lower()
-            old_email = (user.email or '').strip().lower()
-            if new_email != old_email:
-                if User.objects.filter(email__iexact=new_email).exclude(pk=user.pk).exists():
-                    raise serializers.ValidationError({
-                        'email': 'This email address is already in use by another account.'
-                    })
-                user.email = new_email
-                # Keep username in sync if username was the old email
-                if user.username.lower() == old_email:
-                    if not User.objects.filter(username__iexact=new_email).exclude(pk=user.pk).exists():
-                        user.username = new_email
-                user_updated = True
+        if 'email' in data and str(data['email']).strip().casefold() != user.email.casefold():
+            raise serializers.ValidationError({'email': 'Change your email through Firebase verification.'})
 
         # 3. Update Phone
         if 'phone' in data:
@@ -63,7 +48,7 @@ class ProfileService:
             user_updated = True
 
         if user_updated:
-            user.save()
+            user.save(update_fields=['first_name', 'last_name', 'phone', 'avatar'])
 
         # 5. Update Profile specific fields
         profile_fields = [

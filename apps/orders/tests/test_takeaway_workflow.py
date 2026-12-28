@@ -41,6 +41,8 @@ class TakeawayWorkflowTests(TestCase):
             'notes': 'Pack sauce separately',
             'items': [{'dishId': self.dish.id, 'quantity': 2}],
         }
+        customer = User.objects.create_user(username='pickup', email='pickup@example.com', role=User.Role.CUSTOMER)
+        self.client.force_authenticate(user=customer)
         res = self.client.post('/api/v1/orders/', payload, format='json')
         self.assertEqual(res.status_code, 201)
         data = res.json()
@@ -50,6 +52,7 @@ class TakeawayWorkflowTests(TestCase):
 
         # Check in DB
         order = Order.objects.get(id=data['id'])
+        self.assertEqual(order.customer, customer)
         self.assertEqual(order.dining_type, Order.DiningType.TAKEAWAY)
         self.assertTrue(bool(order.pickup_code))
 

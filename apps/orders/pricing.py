@@ -1,3 +1,4 @@
+import math
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
@@ -19,7 +20,33 @@ def checkout_policy():
     return profile
 
 
-def price_items(items, dining_type):
+def delivery_distance(profile, location, require_pin):
+    if not profile or profile.latitude is None or profile.longitude is None:
+        return None
+    lat = location.get('delivery_latitude')
+    lng = location.get('delivery_longitude')
+    # Allow a preliminary basket estimate before a customer picks their pin.
+    if lat is None and lng is None and not require_pin:
+        return None
+    if lat is None or lng is None or not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        raise ValidationError({'delivery_address': 'Select a valid delivery pin on the map.'})
+
+    origin_lat = float(profile.latitude)
+    dlat = math.radians(lat - origin_lat)
+    dlng = math.radians(lng - float(profile.longitude))
+    a = (math.sin(dlat / 2) ** 2
+         + math.cos(math.radians(origin_lat)) * math.cos(math.radians(lat)) * math.sin(dlng / 2) ** 2)
+    distance = 12742 * math.asin(min(1, math.sqrt(a)))
+    radius = float(profile.delivery_radius_km)
+    if distance > radius:
+        raise ValidationError({'delivery_address': (
+            f'Your pin is {distance:.2f} km away, outside our {radius:g} km delivery radius. '
+            'Choose another location or collection.'
+        )})
+    return distance
+
+
+def price_items(items, dining_type, location=None, *, require_pin=False):
     """Only catalog values determine prices, names and kitchen stations."""
     result = []
     subtotal = Decimal('0')
@@ -66,6 +93,10 @@ def price_items(items, dining_type):
     profile = checkout_policy()
     threshold = profile.free_delivery_threshold if profile else Decimal(str(getattr(settings, 'ORDER_FREE_DELIVERY_THRESHOLD', '30.00')))
     fee_value = profile.delivery_fee if profile else Decimal(str(getattr(settings, 'ORDER_DELIVERY_FEE', '2.00')))
+    if dining_type == 'delivery':
+        distance = delivery_distance(profile, location or {}, require_pin)
+        if distance is not None and distance > 7:
+            fee_value += profile.outer_delivery_surcharge
     fee = money(fee_value) if dining_type == 'delivery' and subtotal < threshold else Decimal('0.00')
     # Menu prices include VAT; tax is disclosed, never added a second time.
     vat = profile.included_vat_percent / 100 if profile else Decimal(str(getattr(settings, 'ORDER_INCLUDED_VAT_RATE', '0.135')))

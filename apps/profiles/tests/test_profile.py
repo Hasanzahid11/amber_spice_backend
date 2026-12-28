@@ -2,7 +2,7 @@ from django.contrib.auth import get_user_model
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APIClient, APITestCase
-from rest_framework_simplejwt.tokens import RefreshToken
+from unittest.mock import patch, Mock
 from drf_spectacular.generators import SchemaGenerator
 
 from apps.profiles.models import UserProfile, UserPreferences
@@ -38,7 +38,6 @@ class ProfileGoldStandardTests(APITestCase):
         url = reverse('profile_me')
         payload = {
             'name': 'Sarah Connor',
-            'email': 'sarah.updated@example.com',
             'phone': '+353871234567',
             'bio': 'Lover of spicy Indian curries in Dublin',
             'default_delivery_instructions': 'Leave at gate code 1234',
@@ -47,7 +46,7 @@ class ProfileGoldStandardTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.user.refresh_from_db()
         self.assertEqual(self.user.get_full_name(), 'Sarah Connor')
-        self.assertEqual(self.user.email, 'sarah.updated@example.com')
+        self.assertEqual(self.user.email, 'dublin@example.com')
         self.assertEqual(self.user.phone, '+353871234567')
         self.assertEqual(self.user.profile.bio, 'Lover of spicy Indian curries in Dublin')
 
@@ -70,7 +69,7 @@ class ProfileGoldStandardTests(APITestCase):
         profile_url = reverse('profile_me')
         update = self.client.patch(profile_url, {
             'name': 'Saved Customer', 'phone': '+353871112222',
-            'email': 'saved@example.com', 'default_delivery_instructions': 'Call on arrival',
+            'default_delivery_instructions': 'Call on arrival',
         }, format='json')
         self.assertEqual(update.status_code, status.HTTP_200_OK)
         address = self.client.post(reverse('user-address-list'), {
@@ -80,20 +79,20 @@ class ProfileGoldStandardTests(APITestCase):
         }, format='json')
         self.assertEqual(address.status_code, status.HTTP_201_CREATED)
 
-        # A fresh client/JWT represents a page reload without browser form state.
+        # A fresh client represents a page reload without browser form state.
         fresh_client = APIClient()
-        fresh_client.credentials(HTTP_AUTHORIZATION=f'Bearer {RefreshToken.for_user(self.user).access_token}')
+        fresh_client.force_authenticate(user=self.user)
         reloaded = fresh_client.get(profile_url)
         self.assertEqual(reloaded.status_code, status.HTTP_200_OK)
         self.assertEqual(reloaded.data['fullName'], 'Saved Customer')
         self.assertEqual(reloaded.data['phone'], '+353871112222')
-        self.assertEqual(reloaded.data['email'], 'saved@example.com')
+        self.assertEqual(reloaded.data['email'], 'dublin@example.com')
         self.assertEqual(reloaded.data['defaultAddress']['id'], address.data['id'])
         self.assertEqual(reloaded.data['defaultAddress']['postal_code'], 'R93 TEST')
         self.assertEqual(reloaded.data['defaultAddress']['delivery_instructions'], 'Ring the buzzer')
 
         other_user = User.objects.create_user(username='other_checkout', password='Password123!')
-        fresh_client.credentials(HTTP_AUTHORIZATION=f'Bearer {RefreshToken.for_user(other_user).access_token}')
+        fresh_client.force_authenticate(user=other_user)
         other_profile = fresh_client.get(profile_url)
         self.assertIsNone(other_profile.data['defaultAddress'])
         self.assertNotEqual(other_profile.data['fullName'], 'Saved Customer')
@@ -114,37 +113,38 @@ class ProfileGoldStandardTests(APITestCase):
         self.assertIn('delete', schema['paths']['/api/v1/profiles/addresses/{id}/'])
         self.assertIn('/api/v1/profiles/addresses/', schema['paths'])
 
-    def test_updated_email_becomes_new_login_email(self):
-        # 1. Update email via profile PATCH
-        url = reverse('profile_me')
-        res_update = self.client.patch(
-            url,
-            {'email': 'dublin.new@example.com'},
-            format='json'
-        )
-        self.assertEqual(res_update.status_code, status.HTTP_200_OK)
-        self.assertEqual(res_update.data['email'], 'dublin.new@example.com')
+    def test_email_cannot_change_through_profile_edits(self):
+        for route in ('profile_me', 'auth_me'):
+            response = self.client.patch(reverse(route), {'email': 'new@example.com'}, format='json')
+            self.assertEqual(response.status_code, 400)
+            self.user.refresh_from_db()
+            self.assertEqual(self.user.email, 'dublin@example.com')
 
-        # 2. Logout current session
-        self.client.logout()
+    @patch('apps.accounts.firebase_auth.get_firebase_app')
+    @patch('apps.accounts.firebase_auth.firebase_auth.verify_id_token')
+    @patch('apps.accounts.firebase_auth.firebase_auth.get_user')
+    def test_firebase_email_sync_preserves_identity(self, get_user, verify, get_app):
+        self.user.firebase_uid = 'existing-uid'
+        self.user.save(update_fields=['firebase_uid'])
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION='Bearer test-token')
+        verify.return_value = {'uid': self.user.firebase_uid, 'email': 'new@example.com'}
+        record = Mock(email='new@example.com', email_verified=False, disabled=False)
+        get_user.return_value = record
+        self.assertEqual(client.get(reverse('auth_me')).status_code, 401)
+        record.email_verified = True
+        synced = client.get(reverse('auth_me'))
+        self.assertEqual(synced.status_code, 200)
+        self.assertEqual(synced.data['id'], self.user.pk)
+        self.assertEqual(synced.data['email'], 'new@example.com')
+        get_user.reset_mock()
+        self.assertEqual(client.get(reverse('profile_me')).data['email'], 'new@example.com')
+        get_user.assert_not_called()
 
-        # 3. Login with NEW email should succeed
-        login_url = reverse('auth_login')
-        res_login_new = self.client.post(
-            login_url,
-            {'email': 'dublin.new@example.com', 'password': 'Password123!'},
-            format='json'
-        )
-        self.assertEqual(res_login_new.status_code, status.HTTP_200_OK)
-        self.assertIn('access', res_login_new.data)
-        self.assertEqual(res_login_new.data['user']['email'], 'dublin.new@example.com')
-
-        # 4. Login with OLD email must fail
-        res_login_old = self.client.post(
-            login_url,
-            {'email': 'dublin@example.com', 'password': 'Password123!'},
-            format='json'
-        )
-        self.assertEqual(res_login_old.status_code, status.HTTP_400_BAD_REQUEST)
-
-
+        verify.return_value['email'] = 'dublin@example.com'
+        self.assertEqual(client.get(reverse('auth_me')).status_code, 401)
+        User.objects.create_user(username='other', email='taken@example.com')
+        verify.return_value['email'] = record.email = 'taken@example.com'
+        self.assertEqual(client.get(reverse('auth_me')).status_code, 401)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, 'new@example.com')

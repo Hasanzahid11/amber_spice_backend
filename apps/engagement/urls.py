@@ -4,6 +4,7 @@ from .views import (
     PromotionViewSet,
     BannerSlideViewSet,
     FaqViewSet,
+    ChefProfileViewSet,
     GalleryViewSet,
     ReviewViewSet,
     ContactMessageViewSet,
@@ -17,6 +18,7 @@ router.register('content/restaurant', RestaurantProfileViewSet, basename='restau
 router.register('content/banners', BannerSlideViewSet, basename='banner-slide')
 router.register('promotions', PromotionViewSet, basename='promotion')
 router.register('content/faqs', FaqViewSet, basename='faq')
+router.register('content/chefs', ChefProfileViewSet, basename='chef-profile')
 router.register('content/gallery', GalleryViewSet, basename='gallery')
 router.register('reviews', ReviewViewSet, basename='review')
 router.register('contact/messages', ContactMessageViewSet, basename='contact-message')

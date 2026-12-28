@@ -1,7 +1,7 @@
 from decimal import Decimal
 from django.utils import timezone
 from rest_framework import serializers
-from .models import Promotion, Faq, GalleryItem, Review, ContactMessage, NewsletterSubscriber, RestaurantProfile, BannerSlide
+from .models import Promotion, Faq, ChefProfile, GalleryItem, Review, ContactMessage, NewsletterSubscriber, RestaurantProfile, BannerSlide
 
 
 class PostcodePrefixesField(serializers.CharField):
@@ -18,13 +18,14 @@ class RestaurantProfileSerializer(serializers.ModelSerializer):
     latitude = serializers.DecimalField(max_digits=10, decimal_places=7, min_value=-90, max_value=90, allow_null=True, required=False)
     longitude = serializers.DecimalField(max_digits=11, decimal_places=7, min_value=-180, max_value=180, allow_null=True, required=False)
     delivery_radius_km = serializers.DecimalField(max_digits=5, decimal_places=2, min_value=Decimal('0.50'), max_value=Decimal('50.00'), required=False)
+    outer_delivery_surcharge = serializers.DecimalField(max_digits=8, decimal_places=2, min_value=0, required=False)
     delivery_fee = serializers.DecimalField(max_digits=8, decimal_places=2, min_value=0)
     free_delivery_threshold = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=0)
     included_vat_percent = serializers.DecimalField(max_digits=5, decimal_places=2, min_value=0, max_value=100)
 
     class Meta:
         model = RestaurantProfile
-        fields = ['id', 'name', 'story', 'phone', 'email', 'address', 'city', 'opening_hours', 'latitude', 'longitude', 'delivery_radius_km', 'delivery_postcode_prefixes', 'delivery_fee', 'free_delivery_threshold', 'included_vat_percent', 'ordering_enabled']
+        fields = ['id', 'name', 'story', 'phone', 'email', 'address', 'city', 'opening_hours', 'latitude', 'longitude', 'delivery_radius_km', 'delivery_postcode_prefixes', 'outer_delivery_surcharge', 'delivery_fee', 'free_delivery_threshold', 'included_vat_percent', 'ordering_enabled']
 
 
 class PromotionSerializer(serializers.ModelSerializer):
@@ -76,6 +77,25 @@ class FaqSerializer(serializers.ModelSerializer):
     class Meta:
         model = Faq
         fields = ['id', 'question', 'answer', 'category', 'is_active', 'display_order']
+
+
+class ChefProfileSerializer(serializers.ModelSerializer):
+    image = serializers.ImageField(help_text='Multipart portrait upload, JPEG, PNG or WebP, up to 5 MB.')
+
+    class Meta:
+        model = ChefProfile
+        fields = ['id', 'name', 'designation', 'image', 'experience', 'description',
+                  'specialties', 'display_order', 'is_active']
+
+    def validate_image(self, value):
+        image = value.image
+        extension = {'JPEG': 'jpg', 'PNG': 'png', 'WEBP': 'webp'}.get(image.format)
+        if not extension or value.size > 5 * 1024 * 1024:
+            raise serializers.ValidationError('Choose a JPEG, PNG or WebP portrait up to 5 MB.')
+        if max(image.size) > 6000 or image.width * image.height > 25_000_000:
+            raise serializers.ValidationError('Limit the photo to 6000 pixels per side and 25 megapixels.')
+        value.name = f'portrait.{extension}'
+        return value
 
 
 class GalleryItemSerializer(serializers.ModelSerializer):

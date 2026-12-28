@@ -9,7 +9,7 @@ from .preferences_serializer import UserPreferencesSerializer
 class UserProfileSerializer(serializers.ModelSerializer):
     uuid = serializers.UUIDField(source='user.uuid', read_only=True)
     username = serializers.CharField(source='user.username', read_only=True)
-    email = serializers.EmailField(source='user.email', required=False)
+    email = serializers.EmailField(source='user.email', read_only=True)
     name = serializers.CharField(write_only=True, required=False)
     fullName = serializers.CharField(source='user.get_full_name', read_only=True)
     first_name = serializers.CharField(source='user.first_name', required=False)

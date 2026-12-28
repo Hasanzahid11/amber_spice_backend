@@ -1,0 +1,8 @@
+# Local-only Docker override. Never use this file on the production VPS.
+# Start with:
+#   docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.local.yml up -d --build
+
+services:
+  backend:
+    ports:
+      - "127.0.0.1:8000:8000"

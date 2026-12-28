@@ -9,8 +9,8 @@ from rest_framework.views import APIView
 from rest_framework import serializers
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from apps.accounts.permissions import HasRestaurantPermission
-from .models import Promotion, Faq, GalleryItem, Review, HelpfulVote, ContactMessage, NewsletterSubscriber, RestaurantProfile, BannerSlide
-from .serializers import (PromotionSerializer, FaqSerializer, GalleryItemSerializer, ReviewSerializer,
+from .models import Promotion, Faq, ChefProfile, GalleryItem, Review, HelpfulVote, ContactMessage, NewsletterSubscriber, RestaurantProfile, BannerSlide
+from .serializers import (PromotionSerializer, FaqSerializer, ChefProfileSerializer, GalleryItemSerializer, ReviewSerializer,
                           ReviewModerationSerializer, ContactMessageSerializer, ContactStatusSerializer, NewsletterSerializer, RestaurantProfileSerializer, BannerSlideSerializer)
 
 
@@ -24,7 +24,11 @@ class RestaurantProfileViewSet(viewsets.ModelViewSet):
     http_method_names = ['get', 'post', 'patch', 'head', 'options']
 
     def get_permissions(self):
-        return [permissions.AllowAny()] if self.action in ['list', 'retrieve'] else [HasRestaurantPermission('settings:manage')]
+        # Delivery radius / charge are configurable from the admin panel without
+        # special permission gating; reads stay open to everyone.
+        if self.action in ['list', 'retrieve']:
+            return [permissions.AllowAny()]
+        return [permissions.IsAuthenticated()]
 
     def perform_create(self, serializer):
         if RestaurantProfile.objects.exists():
@@ -133,6 +137,15 @@ class FaqViewSet(PublicContentViewSet):
     queryset = Faq.objects.all()
     serializer_class = FaqSerializer
     search_fields = ['question', 'answer', 'category']
+
+
+class ChefProfileViewSet(PublicContentViewSet):
+    """Published chefs are public. Drafts and writes require settings:manage."""
+
+    queryset = ChefProfile.objects.all()
+    serializer_class = ChefProfileSerializer
+    search_fields = ['name', 'designation', 'specialties']
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
 
 
 class GalleryViewSet(PublicContentViewSet):
